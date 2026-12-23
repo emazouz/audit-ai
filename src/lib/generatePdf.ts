@@ -1004,6 +1004,7 @@ function measureFindingCardHeight(
   finding: Finding,
   cfg: DensityConfig,
   allowArabic: boolean,
+  screenshots?: AuditReport["screenshots"],
 ): {
   totalH: number;
   titleText: string;
@@ -1014,9 +1015,18 @@ function measureFindingCardHeight(
   badgeW: number;
   evH: number;
   boxH: number;
+  thumbBuf: Buffer | null;
+  thumbLabel: string;
 } {
   const innerW = CONTENT_W - 20;
   const halfW = (innerW - 8) / 2;
+
+  const matchedShot = finding.screenshotId
+    ? screenshots?.find((s) => s.id === finding.screenshotId)
+    : undefined;
+  const thumbBuf = matchedShot ? extractScreenshotBuffer(matchedShot.dataUrl) : null;
+  const thumbW = thumbBuf ? 58 : 0;
+  const evTextW = thumbBuf ? innerW - 14 - thumbW - 8 : innerW - 14;
 
   const titleText = formatMetricValueFr(removeEllipses(sanitizeTerms(finding.titleFr)));
   const evidenceText = sanitizeFindingEvidenceFr(finding, { allowArabic });
@@ -1028,15 +1038,18 @@ function measureFindingCardHeight(
   const badgeW = Math.min(188, doc.widthOfString(badgeLabel) + 14);
 
   const titleH = measureMixedText(doc, `1. ${titleText}`, innerW - badgeW - 8, 9.6, true, 1.15);
-  const evTextH = measureMixedText(doc, evidenceText, innerW - 14, cfg.smallSize + 0.3, false, cfg.lineGap);
-  const evH = evTextH + 17;
+  const evTextH = measureMixedText(doc, evidenceText, evTextW, cfg.smallSize + 0.3, false, cfg.lineGap);
+  const evH = Math.max(evTextH + 17, thumbBuf ? 62 : 0);
 
   const impactH = measureMixedText(doc, impactText, halfW - 12, cfg.smallSize + 0.1, false, cfg.lineGap);
   const fixH = measureMixedText(doc, fixText, halfW - 12, cfg.smallSize + 0.1, false, cfg.lineGap);
   const boxH = Math.max(impactH, fixH) + 21;
 
   const totalH = cfg.cardPad + Math.max(16, titleH) + 6 + evH + 6 + boxH + cfg.cardPad;
-  return { totalH, titleText, evidenceText, impactText, fixText, badgeLabel, badgeW, evH, boxH };
+  const thumbLabel = matchedShot
+    ? `Capture ${matchedShot.viewport === "mobile" ? "mobile" : "bureau"}`
+    : "Capture observée";
+  return { totalH, titleText, evidenceText, impactText, fixText, badgeLabel, badgeW, evH, boxH, thumbBuf, thumbLabel };
 }
 
 function drawFindingCard(
@@ -1047,10 +1060,13 @@ function drawFindingCard(
   cfg: DensityConfig,
   allowArabic: boolean,
   tracker: TextTracker,
+  screenshots?: AuditReport["screenshots"],
 ): number {
-  const m = measureFindingCardHeight(doc, finding, cfg, allowArabic);
+  const m = measureFindingCardHeight(doc, finding, cfg, allowArabic, screenshots);
   const innerW = CONTENT_W - 20;
   const halfW = (innerW - 8) / 2;
+  const thumbW = m.thumbBuf ? 58 : 0;
+  const evTextW = m.thumbBuf ? innerW - 14 - thumbW - 8 : innerW - 14;
 
   doc.roundedRect(MARGIN_X, y, CONTENT_W, m.totalH, 6).fillAndStroke(COLOR_WHITE, COLOR_BORDER);
   doc.rect(MARGIN_X, y + 6, 3, m.totalH - 12).fill(COLOR_GOLD);
@@ -1081,25 +1097,46 @@ function drawFindingCard(
   );
   cy += 6;
 
-  // Evidence panel
+  // Evidence panel (with optional Playwright thumbnail beside finding evidence)
   doc.roundedRect(MARGIN_X + 10, cy, innerW, m.evH, 4).fillAndStroke(COLOR_CARD_BG, COLOR_BORDER);
   doc
     .font("sansBold")
     .fontSize(6.7)
     .fillColor(COLOR_MUTED)
-    .text("PREUVE OBSERVÉE / MESURÉE", MARGIN_X + 17, cy + 4.5);
+    .text("PREUVE OBSERVÉE / MESURÉE", MARGIN_X + 17, cy + 4.5, { width: evTextW });
   drawMixedText(
     doc,
     m.evidenceText,
     MARGIN_X + 17,
     cy + 13.5,
-    innerW - 14,
+    evTextW,
     cfg.smallSize + 0.3,
     COLOR_TEXT,
     false,
     cfg.lineGap,
     tracker,
   );
+
+  if (m.thumbBuf) {
+    const tx = MARGIN_X + 10 + innerW - thumbW - 5;
+    const ty = cy + 4;
+    const th = m.evH - 14;
+    doc.roundedRect(tx, ty, thumbW, th, 3).fillAndStroke("#FFFFFF", COLOR_BORDER);
+    try {
+      doc.save();
+      doc.roundedRect(tx + 0.5, ty + 0.5, thumbW - 1, th - 1, 2.5).clip();
+      doc.image(m.thumbBuf, tx, ty, { width: thumbW });
+      doc.restore();
+    } catch {
+      // keep bordered placeholder silently if image decode fails
+    }
+    doc
+      .font("sans")
+      .fontSize(5.8)
+      .fillColor(COLOR_MUTED)
+      .text(m.thumbLabel, tx, cy + m.evH - 8.5, { width: thumbW, align: "center" });
+  }
+
   cy += m.evH + 6;
 
   // Impact box
@@ -1466,24 +1503,56 @@ function renderOnePageAudit(
   const scopeDisplay = formatScopeFr(prospect.auditedScope, report.defaultScope);
   const cityOrType = removeEllipses(sanitizeTerms(prospect.cityOrBusinessType.trim()));
   const screenshotBuf = extractScreenshotBuffer(report.screenshotDataUrl);
+  const compactCfg: DensityConfig = {
+    ...cfg,
+    bodySize: Math.min(cfg.bodySize, 7.6),
+    smallSize: Math.min(cfg.smallSize, 6.8),
+    cardPad: 6,
+    sectionGap: 7,
+    lineGap: 1.0,
+    screenshotW: 112,
+    screenshotH: 132,
+  };
 
   doc.addPage({ size: "A4", margin: 0 });
   doc.rect(0, 0, A4_WIDTH, A4_HEIGHT).fill(COLOR_WHITE);
 
-  let y = drawHeader(doc, companyDisplay, scopeDisplay, report.auditDateDisplay, tracker) + cfg.sectionGap;
-  y = drawMetadataGrid(doc, y, companyDisplay, cityOrType, report.url, report.auditDateDisplay, tracker) + cfg.sectionGap;
-  y = drawResumeSection(doc, y, report, topFixes, screenshotBuf, cfg, allowArabic, tracker) + cfg.sectionGap;
-  y = drawAssessmentCards(doc, y, report, cfg, allowArabic, tracker) + cfg.sectionGap;
+  // Compact text-only header (no logo / no EM tile)
+  let y = drawHeader(doc, companyDisplay, scopeDisplay, report.auditDateDisplay, tracker) + compactCfg.sectionGap;
+
+  // 1-row 4-column metadata strip (saves vertical height cleanly on focused 1-page audits)
+  const metaW = (CONTENT_W - 12) / 4;
+  const companyMeta = cityOrType ? `${companyDisplay} (${cityOrType})` : companyDisplay;
+  const metaCells = [
+    { label: "ENTREPRISE", val: companyMeta, bold: true },
+    { label: "SITE AUDITÉ", val: cleanSpaces(report.url), bold: false },
+    { label: "DATE D'AUDIT", val: report.auditDateDisplay, bold: true },
+    { label: "PRÉPARÉ PAR", val: "Younes Mazouz — Code by Emazouz", bold: false },
+  ];
+  const metaH =
+    Math.max(
+      ...metaCells.map((c) => measureMixedText(doc, c.val, metaW - 10, 6.8, c.bold, 1.05)),
+    ) + 18;
+  metaCells.forEach((c, idx) => {
+    const cx = MARGIN_X + idx * (metaW + 4);
+    doc.roundedRect(cx, y, metaW, metaH, 4).fillAndStroke(COLOR_CARD_BG, COLOR_BORDER);
+    doc.font("sansBold").fontSize(6).fillColor(COLOR_MUTED).text(c.label, cx + 5, y + 4.5, { width: metaW - 10 });
+    drawMixedText(doc, c.val, cx + 5, y + 12.5, metaW - 10, 6.8, COLOR_TEXT, c.bold, 1.05, tracker);
+  });
+  y += metaH + compactCfg.sectionGap;
+
+  y = drawResumeSection(doc, y, report, topFixes, screenshotBuf, compactCfg, allowArabic, tracker) + compactCfg.sectionGap;
+  y = drawAssessmentCards(doc, y, report, compactCfg, allowArabic, tracker) + compactCfg.sectionGap;
 
   if (topFixes[0]) {
-    y = drawFindingCard(doc, topFixes[0], 1, y, cfg, allowArabic, tracker) + cfg.sectionGap;
+    y = drawFindingCard(doc, topFixes[0], 1, y, compactCfg, allowArabic, tracker, report.screenshots) + compactCfg.sectionGap;
   }
 
-  y = drawPositivesSection(doc, y, report, cfg, allowArabic, tracker) + cfg.sectionGap;
-  y = drawQuickFixesSection(doc, y, topFixes, cfg, tracker) + cfg.sectionGap;
-  y = drawPhasedPlanSection(doc, y, topFixes, cfg, tracker) + cfg.sectionGap;
-  y = drawCtaBox(doc, y, tracker) + cfg.sectionGap;
-  y = drawMethodologyAndOwnership(doc, y, scopeDisplay, report, cfg, tracker);
+  y = drawPositivesSection(doc, y, report, compactCfg, allowArabic, tracker) + compactCfg.sectionGap;
+  y = drawQuickFixesSection(doc, y, topFixes, compactCfg, tracker) + compactCfg.sectionGap;
+  y = drawPhasedPlanSection(doc, y, topFixes, compactCfg, tracker) + compactCfg.sectionGap;
+  y = drawCtaBox(doc, y, tracker) + compactCfg.sectionGap;
+  y = drawMethodologyAndOwnership(doc, y, scopeDisplay, report, compactCfg, tracker);
 
   const overflow = y > PAGE_BOTTOM_Y;
   drawFooter(doc, 1, 1, tracker);
@@ -1531,24 +1600,24 @@ function renderTwoPageAudit(
       y1 = drawMeasuredMetricsTable(doc, y1, report, cfg, tracker) + cfg.sectionGap;
       if (screenshotBuf) {
         y1 = drawDiagnosticCallout(doc, y1, report, cfg, tracker);
-        const f1Measure = measureFindingCardHeight(doc, topFixes[0], cfg, allowArabic);
+        const f1Measure = measureFindingCardHeight(doc, topFixes[0], cfg, allowArabic, report.screenshots);
         // If there is ample vertical room left on Page 1, place Finding #1 here too; otherwise give it full focus at top of Page 2
         if (y1 + cfg.sectionGap + f1Measure.totalH <= PAGE_BOTTOM_Y) {
           y1 += cfg.sectionGap;
-          y1 = drawFindingCard(doc, topFixes[0], 1, y1, cfg, allowArabic, tracker);
+          y1 = drawFindingCard(doc, topFixes[0], 1, y1, cfg, allowArabic, tracker, report.screenshots);
           placedOnPage1 = 1;
         }
       } else {
-        y1 = drawFindingCard(doc, topFixes[0], 1, y1, cfg, allowArabic, tracker);
+        y1 = drawFindingCard(doc, topFixes[0], 1, y1, cfg, allowArabic, tracker, report.screenshots);
         placedOnPage1 = 1;
       }
     } else {
-      y1 = drawFindingCard(doc, topFixes[0], 1, y1, cfg, allowArabic, tracker);
+      y1 = drawFindingCard(doc, topFixes[0], 1, y1, cfg, allowArabic, tracker, report.screenshots);
       placedOnPage1 = 1;
     }
   } else {
     // 2 or 3 findings: place metrics table compactly if room + finding #1 (and #2 if 3 findings and fits comfortably)
-    const f1H = measureFindingCardHeight(doc, topFixes[0], cfg, allowArabic).totalH;
+    const f1H = measureFindingCardHeight(doc, topFixes[0], cfg, allowArabic, report.screenshots).totalH;
     if (
       cfg.includeMetricsTable &&
       report.speed.status === "measured" &&
@@ -1564,14 +1633,14 @@ function renderTwoPageAudit(
       .text(`Constats prioritaires (${topFixes.length})`, MARGIN_X, y1);
     y1 += 14;
 
-    y1 = drawFindingCard(doc, topFixes[0], 1, y1, cfg, allowArabic, tracker);
+    y1 = drawFindingCard(doc, topFixes[0], 1, y1, cfg, allowArabic, tracker, report.screenshots);
     placedOnPage1 = 1;
 
     if (topFixes.length === 3) {
-      const f2H = measureFindingCardHeight(doc, topFixes[1], cfg, allowArabic).totalH;
+      const f2H = measureFindingCardHeight(doc, topFixes[1], cfg, allowArabic, report.screenshots).totalH;
       if (y1 + cfg.sectionGap + f2H <= PAGE_BOTTOM_Y) {
         y1 += cfg.sectionGap;
-        y1 = drawFindingCard(doc, topFixes[1], 2, y1, cfg, allowArabic, tracker);
+        y1 = drawFindingCard(doc, topFixes[1], 2, y1, cfg, allowArabic, tracker, report.screenshots);
         placedOnPage1 = 2;
       }
     }
@@ -1601,7 +1670,7 @@ function renderTwoPageAudit(
     y2 += 14;
 
     for (let i = 0; i < remaining.length; i++) {
-      y2 = drawFindingCard(doc, remaining[i], placedOnPage1 + i + 1, y2, cfg, allowArabic, tracker);
+      y2 = drawFindingCard(doc, remaining[i], placedOnPage1 + i + 1, y2, cfg, allowArabic, tracker, report.screenshots);
       y2 += cfg.sectionGap;
     }
   }

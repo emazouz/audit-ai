@@ -1,14 +1,28 @@
 "use client";
 import { useState } from "react";
-import type { AuditReport, ProspectInfo } from "@/components/audit/types";
+import type {
+  AuditReport,
+  CandidateFinding,
+  ProspectInfo,
+} from "@/components/audit/types";
 import {
   addAttachmentReference,
   buildEmailFromFindings,
   buildSubjectOptions,
   stripAttachmentReferences,
 } from "@/lib/emailUtils";
+import {
+  createManualCandidate,
+  deriveReportFromCandidates,
+  type ManualFindingInput,
+} from "@/lib/reportDerivation";
 import { validateReport } from "@/lib/validateReport";
 import { UrlInputForm } from "@/components/audit/UrlInputForm";
+import {
+  INITIAL_COLLECTORS,
+  type LiveCollectorRow,
+  ScanProgress,
+} from "@/components/audit/ScanProgress";
 import { ScanSummary } from "@/components/audit/ScanSummary";
 import { OverallScore } from "@/components/audit/OverallScore";
 import { TestScores } from "@/components/audit/TestScores";
@@ -17,6 +31,8 @@ import {
   NeedsManualVerificationSection,
   TechnicalChecksSection,
 } from "@/components/audit/IssueList";
+import { CandidateReview } from "@/components/audit/CandidateReview";
+import { EvidenceExplorer } from "@/components/audit/EvidenceExplorer";
 import { TopFixes } from "@/components/audit/TopFixes";
 import { PositivesSection } from "@/components/audit/PositivesSection";
 import { Recommendation } from "@/components/audit/Recommendation";
@@ -37,6 +53,7 @@ const EMPTY_PROSPECT: ProspectInfo = {
 export default function Home() {
   const [report, setReport] = useState<AuditReport | null>(null);
   const [status, setStatus] = useState("");
+  const [collectors, setCollectors] = useState<LiveCollectorRow[]>(INITIAL_COLLECTORS);
   const [prospect, setProspect] = useState<ProspectInfo>(EMPTY_PROSPECT);
   const [subject, setSubject] = useState("");
   const [subjectEdited, setSubjectEdited] = useState(false);
@@ -66,8 +83,8 @@ export default function Home() {
       brand: nextProspect.companyName.trim() || r.domain,
       topFixes,
       speedScore: r.speed.score,
-      aiPrimary: r.email.subjects.primary,
-      aiAlternatives: r.email.subjects.alternatives,
+      aiPrimary: topFixes.length > 0 ? r.email.subjects.primary : undefined,
+      aiAlternatives: topFixes.length > 0 ? r.email.subjects.alternatives : undefined,
     });
     const built = buildEmailFromFindings({
       domain: r.domain,
@@ -83,6 +100,45 @@ export default function Home() {
     };
   }
 
+  function applyCompletedReport(nextReport: AuditReport) {
+    const initialProspect: ProspectInfo = {
+      companyName:
+        nextReport.inferredCompanyConfidence === "high"
+          ? nextReport.inferredCompanyName
+          : "",
+      contactName: "",
+      recipientEmail: "",
+      cityOrBusinessType: "",
+      auditedScope: nextReport.defaultScope,
+    };
+
+    if (nextReport.collectorStatuses?.length) {
+      setCollectors(
+        INITIAL_COLLECTORS.map((base) => {
+          const match = nextReport.collectorStatuses.find(
+            (s) => s.collector === base.collector,
+          );
+          return match
+            ? {
+                collector: match.collector,
+                label: match.label,
+                status: match.status,
+                detail: match.detail,
+                durationMs: match.durationMs,
+              }
+            : base;
+        }),
+      );
+    }
+
+    setReport(nextReport);
+    setProspect(initialProspect);
+    setPdfAttached(true);
+    setSubject(nextReport.email.selectedSubject);
+    setEmail(nextReport.email.withPdf);
+    setStatus("");
+  }
+
   async function scan(url: string) {
     if (isScanning) return;
     setStatus("Scanning…");
@@ -91,40 +147,97 @@ export default function Home() {
     setEmailManuallyEdited(false);
     setSubjectEdited(false);
     setPdfPageCount(undefined);
+    setCollectors(INITIAL_COLLECTORS.map((c) => ({ ...c })));
 
     try {
-      const res = await fetch("/api/scan", {
+      const res = await fetch("/api/scan?stream=1", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          accept: "application/x-ndjson",
+        },
         body: JSON.stringify({ url }),
       });
-      const data = await res.json();
+
+      const contentType = res.headers.get("content-type") ?? "";
       if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
         setStatus(data.error || "Scan failed. Try again.");
         return;
       }
 
-      const nextReport = data as AuditReport;
-      const initialProspect: ProspectInfo = {
-        companyName:
-          nextReport.inferredCompanyConfidence === "high"
-            ? nextReport.inferredCompanyName
-            : "",
-        contactName: "",
-        recipientEmail: "",
-        cityOrBusinessType: "",
-        auditedScope: nextReport.defaultScope,
-      };
+      if (contentType.includes("application/x-ndjson") && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let resolvedReport: AuditReport | null = null;
+        let streamError = "";
 
-      setReport(nextReport);
-      setProspect(initialProspect);
-      setPdfAttached(true);
-      setSubject(nextReport.email.selectedSubject);
-      setEmail(nextReport.email.withPdf);
-      setStatus("");
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const msg = JSON.parse(line) as
+              | { type: "progress"; event: LiveCollectorRow }
+              | { type: "result"; report: AuditReport }
+              | { type: "error"; error: string };
+            if (msg.type === "progress") {
+              setCollectors((prev) =>
+                prev.map((row) =>
+                  row.collector === msg.event.collector
+                    ? { ...row, ...msg.event }
+                    : row,
+                ),
+              );
+            } else if (msg.type === "result") {
+              resolvedReport = msg.report;
+            } else if (msg.type === "error") {
+              streamError = msg.error;
+            }
+          }
+        }
+
+        if (streamError) {
+          setStatus(streamError);
+          return;
+        }
+        if (!resolvedReport) {
+          setStatus("Scan finished without a valid report.");
+          return;
+        }
+        applyCompletedReport(resolvedReport);
+        return;
+      }
+
+      const data = (await res.json()) as AuditReport;
+      applyCompletedReport(data);
     } catch {
       setStatus("Scan failed. Try again.");
     }
+  }
+
+  function handleCandidateChange(nextCandidates: CandidateFinding[]) {
+    if (!report) return;
+    const derived = deriveReportFromCandidates(report, nextCandidates, prospect);
+    setReport(derived);
+    setApproved(false);
+    setPdfPageCount(undefined);
+    if (!subjectEdited) {
+      setSubject(derived.email.selectedSubject);
+    }
+    if (!emailManuallyEdited) {
+      setEmail(pdfAttached ? derived.email.withPdf : derived.email.withoutPdf);
+    }
+  }
+
+  function handleAddManualFinding(input: ManualFindingInput) {
+    if (!report) return;
+    const newCandidate = createManualCandidate(input, report.url);
+    handleCandidateChange([newCandidate, ...report.candidates]);
   }
 
   function handleProspectChange(nextProspect: ProspectInfo) {
@@ -181,8 +294,8 @@ export default function Home() {
         brand: prospect.companyName.trim() || report.domain,
         topFixes: getTopFixes(report),
         speedScore: report.speed.score,
-        aiPrimary: report.email.subjects.primary,
-        aiAlternatives: report.email.subjects.alternatives,
+        aiPrimary: report.topFixIds.length > 0 ? report.email.subjects.primary : undefined,
+        aiAlternatives: report.topFixIds.length > 0 ? report.email.subjects.alternatives : undefined,
       })
     : { primary: "", alternatives: ["", ""] as [string, string] };
 
@@ -214,19 +327,15 @@ export default function Home() {
             SITE Audit AI
           </h1>
           <p className="max-w-2xl text-sm text-white/70">
-            Targeted website audit covering measured mobile performance, qualitative clarity &amp; next-step analysis, French outreach email, and adaptive A4 PDF generation.
+            Targeted deep website audit with domain/DNS/TLS verification, internal crawl, link/asset &amp; Playwright visual checks, human confirmation gate, French outreach email, and adaptive A4 PDF generation.
           </p>
         </header>
 
         <section aria-label="Website scan form" className="space-y-3">
           <UrlInputForm onSubmit={scan} isScanning={isScanning} />
-          {status && (
-            <p
-              aria-live="polite"
-              className={`text-sm ${
-                isScanning ? "text-[#FED409]" : "text-red-400"
-              }`}
-            >
+          {isScanning && <ScanProgress collectors={collectors} />}
+          {status && !isScanning && (
+            <p aria-live="polite" className="text-sm text-red-400">
               {status}
             </p>
           )}
@@ -234,6 +343,8 @@ export default function Home() {
 
         {report && (
           <div className="space-y-6 sm:space-y-8">
+            <ScanProgress collectors={collectors} />
+
             {!validation.valid && (
               <div
                 role="alert"
@@ -263,6 +374,23 @@ export default function Home() {
               />
             </div>
 
+            <CandidateReview
+              candidates={report.candidates}
+              screenshots={report.screenshots}
+              defaultUrl={report.url}
+              onUpdateCandidates={handleCandidateChange}
+              onAddManual={handleAddManualFinding}
+            />
+
+            <EvidenceExplorer
+              evidence={report.evidenceBundle}
+              candidates={report.candidates}
+              screenshots={report.screenshots}
+              crawledUrls={report.crawledUrls}
+            />
+
+            <TopFixes findings={report.findings} topFixIds={report.topFixIds} />
+
             <TechnicalChecksSection
               checks={report.technicalChecks}
               findings={technicalFindings}
@@ -271,11 +399,6 @@ export default function Home() {
             <ConversionOpportunitiesSection
               findings={conversionFindings}
               hasTopFixes={report.topFixIds.length > 0}
-            />
-
-            <TopFixes
-              findings={report.findings}
-              topFixIds={report.topFixIds}
             />
 
             <PositivesSection positives={report.positives} />
@@ -341,7 +464,8 @@ export default function Home() {
         )}
 
         <footer className="border-t border-white/10 pt-5 text-xs text-white/45">
-          SITE Audit AI — Code by Emazouz · {report ? `Audit date (Africa/Casablanca): ${report.auditDateDisplay}` : ""}
+          SITE Audit AI — Code by Emazouz ·{" "}
+          {report ? `Audit date (Africa/Casablanca): ${report.auditDateDisplay}` : ""}
         </footer>
       </main>
     </div>

@@ -2,6 +2,30 @@ export type Confidence = "low" | "medium" | "high";
 export type Severity = "critical" | "high" | "medium" | "low";
 export type EvidenceSource = "measured" | "observed" | "not-measured";
 export type FindingCategory = "technical" | "conversion";
+export type EvidenceGroup =
+  | "domain"
+  | "pages-links"
+  | "conversion"
+  | "visual-fonts"
+  | "content"
+  | "speed"
+  | "positives";
+
+export type CollectionMethod =
+  | "deterministic"
+  | "measured"
+  | "visual"
+  | "ai-observed";
+
+export type EvidenceItemStatus =
+  | "Confirmed"
+  | "Candidate"
+  | "Warning"
+  | "Pass"
+  | "Not verified";
+
+export type ApprovalStatus = "pending" | "approved" | "rejected";
+
 export type QualitativeRating =
   | "Strong"
   | "Needs improvement"
@@ -12,6 +36,105 @@ export type EvidenceItem = {
   source: EvidenceSource;
   label: string;
   detail: string;
+};
+
+export type CollectedEvidence = {
+  id: string;
+  group: EvidenceGroup;
+  category: FindingCategory;
+  subCategory: string;
+  status: EvidenceItemStatus;
+  sourceUrl: string;
+  pageTitle?: string;
+  observedText: string;
+  selector?: string;
+  linkDestination?: string;
+  statusCode?: number | null;
+  metricValue?: string;
+  screenshotId?: string;
+  screenshotRegion?: string;
+  method: CollectionMethod;
+  severity: Severity;
+  confidence: Confidence;
+  commercialImpact: string;
+  suggestedFix: string;
+  requiresHumanConfirmation: boolean;
+  isPositive?: boolean;
+  titleEn: string;
+  titleFr: string;
+  evidenceSummaryFr: string;
+  impactFr: string;
+  recommendedFixFr: string;
+  problemSentenceFr?: string;
+  improvementPhraseFr?: string;
+  isQuickFix?: boolean;
+  estimatedEffort?: string;
+  supportingEvidenceIds?: string[];
+  rootProblemKey?: string;
+};
+
+export type CandidateFinding = {
+  id: string;
+  primaryEvidenceId: string;
+  supportingEvidenceIds: string[];
+  group: EvidenceGroup;
+  category: FindingCategory;
+  subCategory: string;
+  status: "Confirmed" | "Candidate";
+  approvalStatus: ApprovalStatus;
+  isManual?: boolean;
+  edited?: boolean;
+  severity: Severity;
+  confidence: Confidence;
+  rankTier: number;
+  rankScore: number;
+  rankingRationale?: string;
+  method: CollectionMethod;
+  sourceUrl: string;
+  pageTitle?: string;
+  screenshotId?: string;
+  screenshotRegion?: string;
+  title: string;
+  explanation: string;
+  recommendedFix: string;
+  evidence: EvidenceItem[];
+  isQuickFix: boolean;
+  estimatedEffort?: string;
+  titleFr: string;
+  evidenceSummaryFr: string;
+  impactFr: string;
+  recommendedFixFr: string;
+  problemSentenceFr: string;
+  improvementPhraseFr: string;
+};
+
+export type CapturedScreenshot = {
+  id: string;
+  url: string;
+  viewport: "mobile" | "desktop";
+  label: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+};
+
+export type CollectorStatus = {
+  collector: "domain" | "pages" | "links" | "visual" | "content" | "speed" | "ai";
+  label: string;
+  status: "completed" | "partial" | "not-verified";
+  durationMs: number;
+  detail: string;
+};
+
+export type AuditLimits = {
+  maxCrawledPages: number;
+  maxCrawlDepth: number;
+  pageTimeoutMs: number;
+  maxLinkChecks: number;
+  maxImageChecks: number;
+  linkTimeoutMs: number;
+  visualTimeoutMs: number;
+  maxScreenshots: number;
 };
 
 export type Score = number | null; // null = not measured
@@ -46,8 +169,14 @@ export type AuditStatusSummary = {
 
 export type Finding = {
   id: string;
+  primaryEvidenceId?: string;
+  supportingEvidenceIds?: string[];
+  sourceUrl?: string;
+  screenshotId?: string;
+  screenshotRegion?: string;
   title: string;
   category: FindingCategory;
+  group?: EvidenceGroup;
   severity: Severity;
   confidence: Confidence;
   impactRank: number;
@@ -66,6 +195,7 @@ export type Finding = {
 
 export type PositiveHighlight = {
   id: string;
+  evidenceId?: string;
   titleFr: string;
   detailFr: string;
   evidence: EvidenceItem;
@@ -127,6 +257,12 @@ export type AuditReport = {
   auditDateDisplay: string;
   defaultScope: string;
   screenshotDataUrl: string | null;
+  screenshots: CapturedScreenshot[];
+  collectorStatuses: CollectorStatus[];
+  limits: AuditLimits;
+  crawledUrls: string[];
+  evidenceBundle: CollectedEvidence[];
+  candidates: CandidateFinding[];
   summary: string;
   overall: AuditStatusSummary;
   speed: SpeedAssessment;

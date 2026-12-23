@@ -122,11 +122,32 @@ export function validateReport(
 
   // 4. Canonical findings & Top fixes consistency
   const findingById = new Map<string, (typeof report.findings)[number]>();
+  const evidenceIds = new Set((report.evidenceBundle ?? []).map((e) => e.id));
+  const candidateById = new Map((report.candidates ?? []).map((c) => [c.id, c]));
+
   for (const finding of report.findings) {
     if (findingById.has(finding.id)) {
       errors.push(`Duplicate finding ID '${finding.id}' in canonical findings.`);
     }
     findingById.set(finding.id, finding);
+
+    if (
+      evidenceIds.size > 0 &&
+      finding.primaryEvidenceId &&
+      !finding.id.startsWith("manual-") &&
+      !evidenceIds.has(finding.primaryEvidenceId)
+    ) {
+      errors.push(
+        `Finding '${finding.id}' references nonexistent primaryEvidenceId '${finding.primaryEvidenceId}'.`,
+      );
+    }
+
+    const matchingCand = candidateById.get(finding.id);
+    if (matchingCand && matchingCand.approvalStatus !== "approved") {
+      errors.push(
+        `Unapproved candidate finding '${finding.id}' (${matchingCand.approvalStatus}) must not appear in report findings.`,
+      );
+    }
 
     if (
       !finding.title.trim() ||
@@ -193,10 +214,18 @@ export function validateReport(
   ) {
     errors.push(`Generated PDF must be 1 or 2 pages (got ${options.pdfPageCount}).`);
   }
-  if (options?.pdfPageCount === 1 && /\b2\s+pages\b|\bdeux\s+pages\b/i.test(activeEmailText)) {
+  const emailClaimsTwoPages =
+    /(?:pdf|audit|document)[^.\n]{0,30}\b(?:2|deux)\s+pages\b|\b2\s+pages\b\s*,\s*ci[- ]joint/i.test(
+      activeEmailText,
+    );
+  const emailClaimsOnePage =
+    /(?:pdf|audit|document)[^.\n]{0,30}\b(?:1|une)\s+page\b|\b1\s+page\b\s*,\s*ci[- ]joint/i.test(
+      activeEmailText,
+    );
+  if (options?.pdfPageCount === 1 && emailClaimsTwoPages) {
     errors.push("Email claims the PDF is 2 pages, but the generated PDF has 1 page.");
   }
-  if (options?.pdfPageCount === 2 && /\b1\s+page\b|\bune\s+page\b/i.test(activeEmailText)) {
+  if (options?.pdfPageCount === 2 && emailClaimsOnePage) {
     errors.push("Email claims the PDF is 1 page, but the generated PDF has 2 pages.");
   }
   if (options?.pdfValidationWarnings?.length) {
@@ -213,7 +242,12 @@ export function validateReport(
       errors.push("Email subject is too generic when specific findings exist.");
     }
     const lcpMentioned = /\bLCP\b/i.test(activeSubject);
-    if (lcpMentioned && !findingById.has("tech-lcp") && report.speed.status !== "measured") {
+    if (
+      lcpMentioned &&
+      !findingById.has("tech-lcp") &&
+      !report.findings.some((f) => /lcp/i.test(f.id + (f.primaryEvidenceId ?? ""))) &&
+      report.speed.status !== "measured"
+    ) {
       errors.push("Subject references LCP which is not in the report.");
     }
     const scoreMention = activeSubject.match(/\b(\d{1,3})\/100\b/);
@@ -225,12 +259,12 @@ export function validateReport(
         );
       }
     }
-    if (/\bH1\b/i.test(activeSubject) && !report.findings.some((f) => /h1/i.test(f.id + f.title))) {
+    if (/\bH1\b/i.test(activeSubject) && !report.findings.some((f) => /h1/i.test(f.id + (f.primaryEvidenceId ?? "") + f.title))) {
       errors.push("Subject references an H1 finding not present in canonical findings.");
     }
     if (
       /meta\s+description/i.test(activeSubject) &&
-      !report.findings.some((f) => /description/i.test(f.id + f.title))
+      !report.findings.some((f) => /description/i.test(f.id + (f.primaryEvidenceId ?? "") + f.title))
     ) {
       errors.push("Subject references meta description which is not in canonical findings.");
     }

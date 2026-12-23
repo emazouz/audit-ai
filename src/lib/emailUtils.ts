@@ -106,9 +106,13 @@ function buildDeterministicSubjectForFinding(
   speedScore: number | null,
 ): string[] {
   const shortBrand = shortTextNoEllipsis(brand, 26);
+  const key = finding.primaryEvidenceId || finding.id;
 
-  if (finding.id === "tech-lcp") {
-    const lcp = finding.evidence.find((e) => /LCP/i.test(e.label))?.detail ?? "";
+  if (key === "tech-lcp" || /lcp/i.test(finding.id)) {
+    const lcp =
+      finding.evidence.find((e) => /LCP/i.test(e.label))?.detail ??
+      finding.evidenceSummaryFr.match(/\d+[.,]\d+\s*s/)?.[0] ??
+      "";
     const out: string[] = [];
     if (speedScore !== null && lcp) {
       out.push(`${shortBrand} : ${speedScore}/100 en mobile, mais LCP à ${lcp}`);
@@ -120,7 +124,61 @@ function buildDeterministicSubjectForFinding(
     return out.map((s) => shortTextNoEllipsis(s, 72));
   }
 
-  if (finding.id === "conv-contact-path") {
+  if (/apex-fails|www-fails/i.test(key)) {
+    const alt = key.includes("apex") ? "sans « www »" : "avec « www »";
+    return [
+      shortTextNoEllipsis(`${shortBrand} : l'adresse ${alt} échoue alors que l'autre répond`, 72),
+      shortTextNoEllipsis(`${shortBrand} : erreur d'accès sur une variante du domaine`, 72),
+    ];
+  }
+
+  if (/http-no-redirect/i.test(key)) {
+    return [
+      shortTextNoEllipsis(`${shortBrand} : l'accès HTTP ne redirige pas vers HTTPS`, 72),
+    ];
+  }
+
+  if (/price-contra/i.test(key)) {
+    const nums = finding.evidenceSummaryFr.match(/\d[\d\s–-]*\s*(?:DH|MAD|€|\$)/gi) ?? [];
+    if (nums.length >= 2 && nums[0] && nums[1]) {
+      return [
+        shortTextNoEllipsis(`${shortBrand} : tarifs différents (${nums[0].trim()} vs ${nums[1].trim()})`, 72),
+      ];
+    }
+    return [shortTextNoEllipsis(`${shortBrand} : deux tarifs contradictoires relevés sur le site`, 72)];
+  }
+
+  if (/dup-section/i.test(key)) {
+    return [
+      shortTextNoEllipsis(`${shortBrand} : ${shortTextNoEllipsis(finding.titleFr, 48)}`, 72),
+    ];
+  }
+
+  if (/missing-prices/i.test(key)) {
+    return [
+      shortTextNoEllipsis(`${shortBrand} : tarifs absents sur une page commerciale clé`, 72),
+    ];
+  }
+
+  if (/link-wa/i.test(key)) {
+    return [
+      shortTextNoEllipsis(`${shortBrand} : le lien WhatsApp du site ne fonctionne pas`, 72),
+    ];
+  }
+
+  if (/crawl-http-/i.test(key) || /soft-404/i.test(key)) {
+    return [
+      shortTextNoEllipsis(`${shortBrand} : ${shortTextNoEllipsis(finding.titleFr, 48)}`, 72),
+    ];
+  }
+
+  if (/visual-overflow/i.test(key)) {
+    return [
+      shortTextNoEllipsis(`${shortBrand} : la mise en page déborde sur l'écran mobile`, 72),
+    ];
+  }
+
+  if (key === "conv-contact-path" || /no-contact-path|no-conversion/i.test(key)) {
     return [
       shortTextNoEllipsis(`${shortBrand} : aucun contact direct en page d'accueil`, 72),
       shortTextNoEllipsis(`${shortBrand} : page d'accueil sans WhatsApp, tél. ni formulaire`, 72),
@@ -128,7 +186,7 @@ function buildDeterministicSubjectForFinding(
     ];
   }
 
-  if (finding.id === "conv-broken-cta") {
+  if (key === "conv-broken-cta" || /dead-href/i.test(key)) {
     const ctaText = finding.evidence[0]?.detail.match(/"([^"]+)"/)?.[1] ?? "CTA";
     return [
       shortTextNoEllipsis(`${shortBrand} : le bouton « ${ctaText} » pointe dans le vide`, 72),
@@ -136,39 +194,39 @@ function buildDeterministicSubjectForFinding(
     ];
   }
 
-  if (finding.id === "tech-description") {
+  if (key === "tech-description" || key === "fact-description") {
     return [
       shortTextNoEllipsis(`${shortBrand} : balise meta description absente du HTML`, 72),
       shortTextNoEllipsis(`${shortBrand} : extrait Google sans description définie`, 72),
     ];
   }
 
-  if (finding.id === "tech-h1") {
+  if (key === "tech-h1" || key === "fact-h1") {
     return [
       shortTextNoEllipsis(`${shortBrand} : aucun titre principal H1 en page d'accueil`, 72),
       shortTextNoEllipsis(`${shortBrand} : titre principal manquant dans le code HTML`, 72),
     ];
   }
 
-  if (finding.id === "tech-title") {
+  if (key === "tech-title" || key === "fact-title") {
     return [
       shortTextNoEllipsis(`${shortBrand} : balise <title> absente en page d'accueil`, 72),
     ];
   }
 
-  if (finding.id === "tech-viewport") {
+  if (key === "tech-viewport" || key === "fact-viewport") {
     return [
       shortTextNoEllipsis(`${shortBrand} : balise viewport mobile absente`, 72),
     ];
   }
 
-  if (finding.id === "tech-https") {
+  if (key === "tech-https" || key === "fact-https") {
     return [
       shortTextNoEllipsis(`${shortBrand} : connexion encore servie en HTTP non sécurisé`, 72),
     ];
   }
 
-  if (finding.id === "tech-speed" && speedScore !== null) {
+  if ((key === "tech-speed" || /speed/i.test(key)) && speedScore !== null) {
     return [
       shortTextNoEllipsis(`${shortBrand} : score de performance mobile à ${speedScore}/100`, 72),
       shortTextNoEllipsis(`Performance mobile mesurée à ${speedScore}/100 sur ${shortBrand}`, 72),
@@ -179,7 +237,7 @@ function buildDeterministicSubjectForFinding(
   const titleBit = shortTextNoEllipsis(finding.titleFr, 46);
   return [
     shortTextNoEllipsis(
-      evidenceBit
+      evidenceBit && !evidenceBit.startsWith("http")
         ? `${shortBrand} : ${titleBit} (${evidenceBit})`
         : `${shortBrand} : ${titleBit}`,
       72,
